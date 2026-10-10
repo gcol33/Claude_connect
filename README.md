@@ -2,7 +2,7 @@
 
 Mobile-first web interface for controlling Claude CLI from a phone over Tailscale.
 
-## Platform Requirements
+## Installation
 
 **⚠️ Unix/Linux Required**
 
