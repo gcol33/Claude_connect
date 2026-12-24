@@ -75,6 +75,12 @@ class ClaudeSession:
             # Read streaming JSON output line-by-line
             loop = asyncio.get_event_loop()
 
+            # Drain stderr while stdout is being read: a child that fills the
+            # stderr pipe would otherwise block and never finish its stdout
+            stderr_reader = None
+            if self.process.stderr:
+                stderr_reader = loop.run_in_executor(None, self.process.stderr.read)
+
             if self.process.stdout:
                 logger.debug("Starting to read Claude output...")
                 self._message_id += 1
@@ -148,11 +154,8 @@ class ClaudeSession:
             await loop.run_in_executor(None, self.process.wait)
 
             # Check for errors in stderr
-            if self.process.stderr:
-                stderr_text = await loop.run_in_executor(
-                    None,
-                    self.process.stderr.read
-                )
+            if stderr_reader is not None:
+                stderr_text = await stderr_reader
                 if stderr_text and stderr_text.strip():
                     logger.warning(f"Claude stderr: {stderr_text}")
 
