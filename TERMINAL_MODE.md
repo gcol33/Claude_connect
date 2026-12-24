@@ -209,8 +209,9 @@ export CLAUDE_CONNECT_PORT="8080"
 ### PTY Session
 
 **terminal_session.py:**
-- Uses `pty.fork()` to create pseudo-terminal
-- Child process runs shell
+- Uses `pty.openpty()` to create pseudo-terminal
+- `subprocess` starts `pty_child.py`, which makes the PTY the controlling
+  terminal and then becomes the shell
 - Parent reads/writes via PTY file descriptor
 - Async I/O with asyncio executor
 

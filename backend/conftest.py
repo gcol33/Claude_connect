@@ -295,6 +295,7 @@ def reset_singletons():
     if terminal_session.is_alive():
         # Can't await here, so just mark for cleanup
         terminal_session.pid = None
+        terminal_session._process = None
         terminal_session.master_fd = None
 
     yield
@@ -302,4 +303,5 @@ def reset_singletons():
     # Cleanup after test
     if terminal_session.is_alive():
         terminal_session.pid = None
+        terminal_session._process = None
         terminal_session.master_fd = None

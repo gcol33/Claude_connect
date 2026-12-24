@@ -2,6 +2,10 @@
 
 import asyncio
 import os
+import sys
+import threading
+import warnings
+
 import pytest
 from terminal_session import TerminalSession
 
@@ -306,6 +310,78 @@ class TestTerminalSession:
         finally:
             if session.is_alive():
                 await session.stop()
+
+    @pytest.mark.asyncio
+    async def test_start_with_other_threads_running(self, output_collector):
+        """Forking to run Python code beside other threads can deadlock the child."""
+        release = threading.Event()
+        thread = threading.Thread(target=release.wait)
+        thread.start()
+        session = TerminalSession()
+
+        try:
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                await session.start(output_collector, command=["/bin/echo", "started"])
+            # Python 3.12 and later warn about such a fork
+            assert [str(w.message) for w in caught if "fork" in str(w.message)] == []
+
+            output = await wait_for_text(output_collector, "started")
+
+            assert "started" in output
+
+        finally:
+            release.set()
+            thread.join()
+            if session.is_alive():
+                await session.stop()
+
+    @pytest.mark.asyncio
+    async def test_session_has_controlling_terminal(self, output_collector):
+        """/dev/tty is the PTY, and the command leads the foreground group."""
+        session = TerminalSession()
+
+        try:
+            await session.start(output_collector, command=[
+                sys.executable, "-c",
+                "import os; tty = os.open('/dev/tty', os.O_RDWR); "
+                "print('controlling', os.tcgetpgrp(tty) == os.getpid())",
+            ])
+            output = await wait_for_text(output_collector, "controlling True", timeout=30)
+
+            assert "controlling True" in output
+
+        finally:
+            if session.is_alive():
+                await session.stop()
+
+    @pytest.mark.asyncio
+    async def test_missing_command_is_reported_in_terminal(self, output_collector):
+        """A command that cannot run leaves a message and a dead session."""
+        session = TerminalSession()
+
+        await session.start(output_collector, command=["/no/such/command"])
+        output = await wait_for_text(output_collector, "No such file", timeout=30)
+
+        assert "Cannot run /no/such/command" in output
+        assert await wait_until(lambda: not session.is_alive())
+        await session.stop()
+
+    @pytest.mark.asyncio
+    async def test_start_again_after_process_ended(self, output_collector):
+        """A session can be started again as soon as its process is gone."""
+        session = TerminalSession()
+
+        try:
+            for text in ("first", "second"):
+                await session.start(output_collector, command=["/bin/echo", text])
+                assert text in await wait_for_text(output_collector, text, timeout=30)
+                assert await wait_until(lambda: not session.is_alive())
+        finally:
+            await session.stop()
+
+        assert session.master_fd is None
+        assert session.pid is None
 
     def test_is_alive_no_session(self):
         """Test is_alive returns False when no session."""
