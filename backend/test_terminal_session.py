@@ -322,6 +322,28 @@ class TestTerminalSession:
             if session.is_alive():
                 await session.stop()
 
+    @pytest.mark.asyncio
+    async def test_session_compound_command(self, output_collector):
+        """A command string with shell syntax runs as the shell would run it."""
+        session = TerminalSession()
+
+        try:
+            await session.start(
+                output_collector,
+                command="cd / && MARK=ok /bin/sh -c 'echo \"$MARK:$PWD\"'",
+            )
+            for _ in range(50):
+                await asyncio.sleep(0.1)
+                output = b''.join(output_collector.collected).decode('utf-8', errors='replace')
+                if "ok:/" in output:
+                    break
+
+            assert "ok:/" in output
+
+        finally:
+            if session.is_alive():
+                await session.stop()
+
     def test_is_alive_no_session(self):
         """Test is_alive returns False when no session."""
         session = TerminalSession()

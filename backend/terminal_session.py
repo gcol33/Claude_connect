@@ -10,7 +10,6 @@ import logging
 import os
 import pty
 import select
-import shlex
 import struct
 import termios
 from typing import AsyncGenerator, Optional, Callable
@@ -66,9 +65,12 @@ class TerminalSession:
                 # Execute command
                 if isinstance(cmd, str):
                     # Shell string, run from a login shell so the profile
-                    # (PATH etc.) applies to whatever command is configured
-                    argv = ['/bin/bash', '-l', '-c', 'exec ' + cmd]
-                    if shlex.split(cmd) == ['/bin/bash']:
+                    # (PATH etc.) applies to whatever command is configured.
+                    # bash replaces itself with a single simple command, and
+                    # stays as the parent for compound ones (cd x && tool,
+                    # VAR=1 tool), which an explicit exec would reject.
+                    argv = ['/bin/bash', '-l', '-c', cmd]
+                    if cmd.strip() == '/bin/bash':
                         argv = ['/bin/bash', '-l']
                     os.execvpe('/bin/bash', argv, env)
                 else:
