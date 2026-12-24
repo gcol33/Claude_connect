@@ -50,6 +50,43 @@ class TestClaudeSession:
         assert [m["text"] for m in messages if m["type"] == "text"] == ["hi"]
 
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("prompt", [
+        "--version",
+        "- first item\n- second item",
+        "grüße \U0001f30d",
+        "x" * 300000,
+    ], ids=["option", "list", "unicode", "long"])
+    async def test_prompt_reaches_claude_unchanged(self, tmp_path, prompt):
+        """The prompt is data: it never becomes an argument of the command."""
+        fake = tmp_path / "echo_claude.py"
+        fake.write_text(
+            "import sys, json\n"
+            "text = sys.stdin.buffer.read().decode('utf-8')\n"
+            "print(json.dumps({'type': 'assistant', 'message': {'content': [\n"
+            "    {'type': 'text', 'text': json.dumps([sys.argv[1:], text])}]}}))\n"
+        )
+        session = ClaudeSession()
+
+        async def collect():
+            return [m async for m in session.send_prompt(prompt)]
+
+        real_popen = subprocess.Popen
+
+        def fake_popen(cmd, **kwargs):
+            return real_popen([sys.executable, str(fake), *cmd[1:]], **kwargs)
+
+        with patch.object(config, "working_dir", tmp_path), \
+                patch("claude_session.subprocess.Popen", side_effect=fake_popen):
+            messages = await asyncio.wait_for(collect(), timeout=60)
+
+        replies = [m["text"] for m in messages if m["type"] == "text"]
+        assert len(replies) == 1
+        args, received = json.loads(replies[0])
+        assert received == prompt
+        assert prompt not in args
+
+
 class TestClaudeHandlerRestart:
     """Test the restart message in print mode."""
 

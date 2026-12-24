@@ -42,7 +42,7 @@ class ClaudeSession:
         # Build command
         cmd = [
             config.claude_command,
-            "-p", text,
+            "-p",  # Prompt is read from stdin
             "--output-format", "stream-json",
             "--verbose",  # Required for stream-json
             "--dangerously-skip-permissions",  # Full access from phone
@@ -58,7 +58,7 @@ class ClaudeSession:
             self._message_id += 1
             yield {"type": "status", "text": "→ Starting new Claude session...", "id": self._message_id}
 
-        logger.info(f"Starting Claude process: {' '.join(cmd[:4])}...")
+        logger.info(f"Starting Claude process: {' '.join(cmd)}")
         self._message_id += 1
         yield {"type": "status", "text": f"→ Spawning process: claude -p '{text[:30]}...'", "id": self._message_id}
 
@@ -66,6 +66,7 @@ class ClaudeSession:
             # Spawn Claude process
             self.process = subprocess.Popen(
                 cmd,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=str(config.working_dir),
@@ -79,6 +80,12 @@ class ClaudeSession:
             loop = asyncio.get_event_loop()
             deadline = loop.time() + config.claude_timeout
             timed_out = False
+
+            # Written off the event loop: a prompt larger than the pipe blocks
+            # until the child reads it
+            prompt_writer = loop.run_in_executor(
+                None, self._write_prompt, self.process, text
+            )
 
             # Drain stderr while stdout is being read: a child that fills the
             # stderr pipe would otherwise block and never finish its stdout
@@ -170,6 +177,7 @@ class ClaudeSession:
 
             # Wait for process to complete
             await loop.run_in_executor(None, self.process.wait)
+            await prompt_writer
 
             # Check for errors in stderr
             if stderr_reader is not None:
@@ -190,6 +198,20 @@ class ClaudeSession:
 
         finally:
             self.process = None
+
+    @staticmethod
+    def _write_prompt(process: subprocess.Popen, text: str):
+        """Send the prompt to the process and close its stdin.
+
+        On the command line, a prompt starting with "-" would be parsed as an
+        option, and a long one would exceed the argument length limit.
+        """
+        try:
+            # Bytes, so that newlines are not translated on Windows
+            process.stdin.buffer.write(text.encode('utf-8', errors='replace'))
+            process.stdin.close()
+        except OSError as e:
+            logger.warning(f"Claude did not read the whole prompt: {e}")
 
     def is_alive(self) -> bool:
         """Check if Claude process is currently running."""
