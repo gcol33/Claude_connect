@@ -46,6 +46,11 @@ def create_app(mode_name: Optional[str] = None) -> FastAPI:
         # Ensure data directory exists
         config.db_path.parent.mkdir(parents=True, exist_ok=True)
 
+        # The file watcher and the sessions need the working directory
+        if not config.working_dir.exists():
+            logger.info(f"Creating working directory: {config.working_dir}")
+            config.working_dir.mkdir(parents=True, exist_ok=True)
+
         # Connect to database
         await storage.connect()
         logger.info("Database connected")

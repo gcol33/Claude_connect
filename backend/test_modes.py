@@ -6,9 +6,10 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from config import read_mode
+from config import config, read_mode
 from main import create_app, frontend_dir
 from modes import MODES, get_mode
+from storage import storage
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 from switch_mode import switch_mode  # noqa: E402
@@ -79,3 +80,18 @@ class TestCreateApp:
     def test_modes_use_different_scripts_and_handlers(self):
         assert len({m.client_script for m in MODES.values()}) == len(MODES)
         assert len({m.handler_module for m in MODES.values()}) == len(MODES)
+
+
+class TestStartUp:
+    """Test the server start-up."""
+
+    @pytest.mark.parametrize("mode", sorted(MODES))
+    def test_missing_working_directory_is_created(self, mode, tmp_path, monkeypatch):
+        """The watcher and the shell need the directory to exist."""
+        working_dir = tmp_path / "new" / "projects"
+        monkeypatch.setattr(config, "working_dir", working_dir)
+        monkeypatch.setattr(storage, "db_path", tmp_path / "test.db")
+
+        with TestClient(create_app(mode)) as client:
+            assert client.get("/health").status_code == 200
+            assert working_dir.is_dir()

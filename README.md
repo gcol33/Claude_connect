@@ -68,7 +68,7 @@ Set environment variables to customize:
 ```bash
 export CLAUDE_CONNECT_HOST="0.0.0.0"  # Bind address
 export CLAUDE_CONNECT_PORT="8080"      # Port
-export CLAUDE_WORKING_DIR="$HOME/projects"  # File browser root
+export CLAUDE_WORKING_DIR="$HOME/projects"  # File browser root, created if missing
 export HISTORY_RETENTION_DAYS="30"     # Message history retention
 export CLAUDE_CONNECT_MODE="claude"    # "claude" (print mode) or "terminal" (PTY shell)
 export CLAUDE_TIMEOUT="300"            # Seconds before a Claude request is stopped

@@ -180,10 +180,8 @@ Then access at:
 
 ## Before First Use
 
-1. **Ensure working directory exists**:
+1. **Choose the working directory** (default `~/projects`, created at start-up if missing):
    ```bash
-   mkdir -p ~/projects
-   # Or set custom path:
    export CLAUDE_WORKING_DIR="/your/path"
    ```
 
@@ -206,7 +204,6 @@ Then access at:
 
 **Critical before use:**
 - [ ] Test end-to-end in WSL
-- [ ] Verify working directory exists
 - [ ] Test on iPhone
 
 **High priority:**

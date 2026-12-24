@@ -8,11 +8,10 @@
   - Test sending prompts and receiving responses
   - Test file browser functionality
 
-- [ ] **Set working directory**: Default is `~/projects` which may not exist
+- [ ] **Set working directory**: Default is `~/projects`, created at start-up if missing
   ```bash
   export CLAUDE_WORKING_DIR="/path/to/your/projects"
   ```
-  Or create the directory: `mkdir -p ~/projects`
 
 - [ ] **Test on iPhone**: Primary target platform
   - Open in Safari
@@ -203,7 +202,7 @@ All 6 milestones from PLAN.md are fully implemented:
 ## Recommendation: Start Here
 
 1. **Test in WSL** - Make sure it works
-2. **Create working directory** - Ensure `~/projects` exists or configure alternative
+2. **Choose working directory** - Default `~/projects`, created at start-up if missing
 3. **Test on iPhone** - Verify mobile UX
 4. **Design icons** - Make it look polished
 5. **Vendor dependencies** - Remove CDN reliance
