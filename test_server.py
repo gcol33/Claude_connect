@@ -61,6 +61,7 @@ def test_static_files(base_url="http://localhost:8080"):
 
     files_to_test = [
         "/",
+        "/client.js",
         "/static/app.js",
         "/static/style.css",
         "/static/manifest.json",

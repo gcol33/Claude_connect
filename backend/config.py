@@ -4,9 +4,22 @@ import os
 from pathlib import Path
 from dataclasses import dataclass, field
 
+MODE_FILE = Path(__file__).parent.parent / "data" / "mode"
+
+
+def read_mode(mode_file: Path = MODE_FILE) -> str:
+    """Return the server mode: CLAUDE_CONNECT_MODE, else the mode file, else claude."""
+    mode = os.getenv("CLAUDE_CONNECT_MODE")
+    if mode is None and mode_file.is_file():
+        mode = mode_file.read_text(encoding="utf-8")
+    return (mode or "claude").strip().lower()
+
 
 @dataclass
 class Config:
+    # Server mode, a key of modes.MODES
+    mode: str = field(default_factory=read_mode)
+
     # Server binding
     host: str = field(default_factory=lambda: os.getenv("CLAUDE_CONNECT_HOST", "0.0.0.0"))
     port: int = field(default_factory=lambda: int(os.getenv("CLAUDE_CONNECT_PORT", "8080")))
@@ -52,7 +65,9 @@ class Config:
     ws_ping_timeout: int = 10  # seconds
 
     # Claude Code timeout (print mode)
-    claude_timeout: int = 300  # Max seconds per request
+    claude_timeout: int = field(default_factory=lambda: int(
+        os.getenv("CLAUDE_TIMEOUT", "300")
+    ))  # Max seconds per request
 
 
 config = Config()

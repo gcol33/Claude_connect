@@ -28,8 +28,8 @@ class TestTerminalModeIntegration:
             mock_session.resize = AsyncMock()
 
             # Import after mocking
-            from main_terminal import app as terminal_app
-            return terminal_app
+            from main import create_app
+            return create_app("terminal")
 
     @pytest.fixture
     def client(self, app):
@@ -41,7 +41,9 @@ class TestTerminalModeIntegration:
         response = client.get("/health")
         assert response.status_code == 200
         data = response.json()
-        assert "status" in data
+        assert data["status"] == "ok"
+        assert data["mode"] == "terminal"
+        assert data["terminal"] in ("running", "stopped")
 
     def test_index_endpoint(self, client):
         """Test index page serves HTML."""

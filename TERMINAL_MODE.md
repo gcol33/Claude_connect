@@ -56,31 +56,19 @@ I've created a terminal emulator version of Claude Connect that works like Termi
 
 ### Switch to Terminal Mode
 
-1. **Update main.py** to use terminal mode:
-   ```python
-   # Replace this import:
-   from websocket_handler import websocket_endpoint, manager
-
-   # With this:
-   from websocket_handler_terminal import websocket_endpoint, manager
-
-   # And replace this import:
-   from claude_session import claude_session
-
-   # With this:
-   from terminal_session import terminal_session
+1. **Select the mode**, either for one start of the server:
+   ```bash
+   export CLAUDE_CONNECT_MODE="terminal"   # or "claude" (default)
    ```
-
-2. **Update frontend** to use terminal mode:
-   ```html
-   <!-- In frontend/index.html, replace: -->
-   <script src="/static/app.js"></script>
-
-   <!-- With: -->
-   <script src="/static/app_terminal.js"></script>
+   or stored for every later start:
+   ```bash
+   python switch_mode.py terminal          # back with: python switch_mode.py claude
    ```
+   `switch_mode.py` writes the choice to `data/mode`; `CLAUDE_CONNECT_MODE`
+   takes precedence over that file. The mode selects the WebSocket handler
+   and the frontend script served as `/client.js`.
 
-3. **Configure terminal** (optional):
+2. **Configure terminal** (optional):
    ```bash
    export TERMINAL_COMMAND="/bin/zsh"  # or any shell
    ```
@@ -173,6 +161,9 @@ The original Claude print mode still works on Windows natively.
 ## Configuration Options
 
 ```bash
+# Server mode (default: claude)
+export CLAUDE_CONNECT_MODE="terminal"
+
 # Terminal command (default: /bin/bash)
 export TERMINAL_COMMAND="/bin/zsh"
 

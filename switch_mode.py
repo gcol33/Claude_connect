@@ -2,79 +2,31 @@
 """
 Switch between Claude print mode and terminal mode.
 Usage: python switch_mode.py [terminal|claude]
+
+The choice is stored in the mode file that the server reads at start-up.
+The CLAUDE_CONNECT_MODE environment variable takes precedence over it.
 """
 
 import sys
 from pathlib import Path
-import shutil
 
-def switch_mode(mode: str):
-    """Switch between terminal and claude mode."""
-    backend_dir = Path(__file__).parent / "backend"
-    frontend_dir = Path(__file__).parent / "frontend"
+sys.path.insert(0, str(Path(__file__).parent / "backend"))
 
-    main_py = backend_dir / "main.py"
-    index_html = frontend_dir / "index.html"
+from config import MODE_FILE  # noqa: E402
+from modes import MODES  # noqa: E402
 
-    if mode == "terminal":
-        print("🔄 Switching to TERMINAL mode...")
-        print("   - Using PTY-based terminal session")
-        print("   - Full terminal access with Claude rendering\n")
 
-        # Backup original files
-        if not (backend_dir / "main.py.claude").exists():
-            shutil.copy(main_py, backend_dir / "main.py.claude")
-        if not (frontend_dir / "index.html.claude").exists():
-            shutil.copy(index_html, frontend_dir / "index.html.claude")
-
-        # Update main.py imports
-        with open(main_py, 'r') as f:
-            content = f.read()
-
-        content = content.replace(
-            'from claude_session import claude_session',
-            'from terminal_session import terminal_session'
-        )
-        content = content.replace(
-            'from websocket_handler import websocket_endpoint, manager',
-            'from websocket_handler_terminal import websocket_endpoint, manager'
-        )
-
-        with open(main_py, 'w') as f:
-            f.write(content)
-
-        # Update index.html script
-        with open(index_html, 'r') as f:
-            html_content = f.read()
-
-        html_content = html_content.replace(
-            '<script src="/static/app.js"></script>',
-            '<script src="/static/app_terminal.js"></script>'
-        )
-
-        with open(index_html, 'w') as f:
-            f.write(html_content)
-
-        print("✅ Switched to terminal mode!")
-        print("   Restart the server: python backend/main.py\n")
-
-    elif mode == "claude":
-        print("🔄 Switching to CLAUDE mode...")
-        print("   - Using Claude print mode (cross-platform)")
-        print("   - Structured JSON output\n")
-
-        # Restore from backups if they exist
-        if (backend_dir / "main.py.claude").exists():
-            shutil.copy(backend_dir / "main.py.claude", main_py)
-        if (frontend_dir / "index.html.claude").exists():
-            shutil.copy(frontend_dir / "index.html.claude", index_html)
-
-        print("✅ Switched to Claude mode!")
-        print("   Restart the server: python backend/main.py\n")
-
-    else:
-        print("❌ Unknown mode. Use 'terminal' or 'claude'")
+def switch_mode(mode: str, mode_file: Path = MODE_FILE):
+    """Store the mode the server starts in."""
+    if mode not in MODES:
+        print(f"Unknown mode '{mode}'. Use one of: {', '.join(MODES)}")
         sys.exit(1)
+
+    mode_file.parent.mkdir(parents=True, exist_ok=True)
+    mode_file.write_text(mode + "\n", encoding="utf-8")
+
+    print(f"Switched to {mode} mode: {MODES[mode].description}")
+    print("Restart the server: python backend/main.py")
 
 
 if __name__ == "__main__":
@@ -82,9 +34,8 @@ if __name__ == "__main__":
         print("Usage: python switch_mode.py [terminal|claude]")
         print()
         print("Modes:")
-        print("  terminal - PTY-based terminal with Claude rendering")
-        print("  claude   - Claude print mode (original)")
+        for name, mode in MODES.items():
+            print(f"  {name:<8} - {mode.description}")
         sys.exit(1)
 
-    mode = sys.argv[1].lower()
-    switch_mode(mode)
+    switch_mode(sys.argv[1].lower())

@@ -122,6 +122,8 @@ Environment variables or `config.py`:
 - `CLAUDE_WORKING_DIR`: Root for file browser
 - `CLAUDE_COMMAND`: CLI invocation (default: `claude`)
 - `HISTORY_RETENTION_DAYS`: Default 30
+- `CLAUDE_CONNECT_MODE`: `claude` (print mode, default) or `terminal` (PTY shell); `python switch_mode.py <mode>` stores it in `data/mode`
+- `CLAUDE_TIMEOUT`: Seconds before a Claude request is stopped (default 300)
 
 ## Security
 
