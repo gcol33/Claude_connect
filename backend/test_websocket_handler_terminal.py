@@ -218,6 +218,21 @@ class TestConnectionManager:
         # Should handle gracefully with replacement chars
 
 
+    @pytest.mark.asyncio
+    async def test_on_terminal_output_multibyte_split_across_reads(self, manager, mock_websocket):
+        """A character cut in two by the PTY read boundary arrives intact."""
+        manager.active_connections.add(mock_websocket)
+
+        data = "é世".encode('utf-8')
+        manager.on_terminal_output(data[:1])
+        manager.on_terminal_output(data[1:3])
+        manager.on_terminal_output(data[3:])
+        await asyncio.sleep(0.05)
+
+        text = "".join(m["payload"]["text"] for m in mock_websocket.sent_messages)
+        assert text == "é世"
+
+
 class TestHandleMessage:
     """Test suite for message handling."""
 

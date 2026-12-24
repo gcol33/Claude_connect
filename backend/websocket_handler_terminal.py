@@ -1,6 +1,7 @@
 """WebSocket message handler for Terminal Connect."""
 
 import asyncio
+import codecs
 import json
 import logging
 from typing import Set, Dict, Any
@@ -35,6 +36,9 @@ class ConnectionManager:
     def __init__(self):
         self.active_connections: Set[WebSocket] = set()
         self._message_id = 0
+        # PTY reads cut the byte stream at arbitrary offsets, so a multi-byte
+        # character can span two reads
+        self._decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
 
     async def connect(self, websocket: WebSocket):
         """Accept new WebSocket connection."""
@@ -110,7 +114,9 @@ class ConnectionManager:
         """
         try:
             # Decode bytes to string (UTF-8 with error handling)
-            text = data.decode('utf-8', errors='replace')
+            text = self._decoder.decode(data)
+            if not text:
+                return
 
             # Broadcast to all connected clients
             asyncio.create_task(self.broadcast_output(text, done=False))
