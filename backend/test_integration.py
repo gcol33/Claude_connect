@@ -210,6 +210,7 @@ class TestTerminalModeIntegration:
             # Connect
             await manager.connect(mock_ws)
             assert len(manager.active_connections) == 1
+            mock_terminal.is_alive.return_value = True
 
             # Disconnect
             manager.disconnect(mock_ws)
@@ -240,6 +241,7 @@ class TestTerminalModeIntegration:
 
             # Terminal should start
             assert mock_terminal.start.call_count == 1
+            mock_terminal.is_alive.return_value = True
 
             # Disconnect
             manager.disconnect(client1)
@@ -401,11 +403,8 @@ class TestFileIntegration:
         mock_ws = AsyncMock(spec=WebSocket)
         mock_ws.send_json = AsyncMock()
 
-        with patch('file_browser.config') as mock_config:
-            mock_config.working_dir = tmp_path
-            mock_config.ignored_patterns = []
-            mock_config.max_file_size = 1024 * 1024
-
+        with patch.object(file_browser, 'working_dir', tmp_path), \
+                patch.object(file_browser, 'ignored_patterns', []):
             # Get file tree
             tree = file_browser.get_tree("", 2)
             assert tree is not None

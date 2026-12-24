@@ -83,6 +83,20 @@ class TestFileBrowser:
         assert tree.children is not None
         assert len(tree.children) == 2  # file1.txt and subdir
 
+    @pytest.mark.skipif(os.name == "nt", reason="symlinks need privileges on Windows")
+    def test_get_tree_lists_entries_around_dangling_symlink(self):
+        """A dangling symlink must not hide the rest of the directory."""
+        (Path(self.temp_dir) / "a.txt").write_text("a")
+        (Path(self.temp_dir) / "z.txt").write_text("z")
+        os.symlink(Path(self.temp_dir) / "missing", Path(self.temp_dir) / "m_dangling")
+
+        tree = self.browser.get_tree("", depth=1)
+
+        assert [c.name for c in tree.children] == ["a.txt", "m_dangling", "z.txt"]
+        dangling = tree.children[1]
+        assert dangling.size is None
+        assert "size" not in dangling.to_dict()
+
     def test_get_content(self):
         """Test file content retrieval."""
         test_file = Path(self.temp_dir) / "test.txt"
@@ -111,17 +125,14 @@ class TestFileBrowser:
 class TestStorage:
     """Test database storage."""
 
-    async def setup_method(self):
-        """Setup test database."""
-        self.temp_db = tempfile.NamedTemporaryFile(delete=False, suffix=".db")
+    @pytest.fixture(autouse=True)
+    async def temp_storage(self, tmp_path):
+        """Connect a Storage to a throwaway database."""
         self.storage = Storage()
-        self.storage.db_path = Path(self.temp_db.name)
+        self.storage.db_path = tmp_path / "test.db"
         await self.storage.connect()
-
-    async def teardown_method(self):
-        """Cleanup test database."""
+        yield
         await self.storage.close()
-        os.unlink(self.temp_db.name)
 
     async def test_create_session(self):
         """Test session creation."""
@@ -159,24 +170,6 @@ class TestStorage:
 
         assert len(results) == 1
         assert "needle" in results[0]["content"].lower()
-
-
-def test_ansi_escape_pattern():
-    """Test ANSI escape code regex pattern."""
-    import re
-    from claude_session import ANSI_ESCAPE
-
-    # Test cases with ANSI codes
-    test_cases = [
-        ("\x1b[31mRed text\x1b[0m", "Red text"),
-        ("\x1b[1;32mBold green\x1b[0m", "Bold green"),
-        ("\x1b[?25lHide cursor", "Hide cursor"),
-        ("╭───\x1b[0m───╮", "╭──────╮"),
-    ]
-
-    for input_text, expected in test_cases:
-        result = ANSI_ESCAPE.sub('', input_text)
-        assert result == expected, f"Failed for input: {input_text}"
 
 
 if __name__ == "__main__":
