@@ -93,3 +93,87 @@ class TestFileChangeHandler:
             assert "a.txt" not in file_browser.get_recently_modified()
         finally:
             file_browser.clear_modified("a.txt")
+
+
+class TestClaudeHistory:
+    """Test that print-mode conversations reach the history."""
+
+    @pytest.fixture
+    async def history(self, tmp_path):
+        """The handler module backed by a database in tmp_path."""
+        import websocket_handler as handler
+        from storage import Storage
+
+        store = Storage()
+        store.db_path = tmp_path / "history.db"
+        await store.connect()
+        await store.start_session()
+        with patch.object(handler, "storage", store):
+            yield handler
+        await store.close()
+
+    @staticmethod
+    async def ask(handler, ws, message):
+        """Send one client message and return what the client received."""
+        ws.send_json.reset_mock()
+        await handler.handle_message(ws, json.dumps(message))
+        return [call.args[0] for call in ws.send_json.call_args_list]
+
+    @pytest.mark.asyncio
+    async def test_prompt_and_reply_are_logged(self, history):
+        async def fake_send_prompt(text):
+            yield {"type": "status", "text": "starting", "id": 1}
+            yield {"type": "text", "text": "The answer is 42", "id": 2}
+            yield {"type": "text", "text": "and nothing else", "id": 3}
+
+        ws = AsyncMock()
+        history.manager.active_connections.add(ws)
+        try:
+            with patch.object(history.claude_session, "send_prompt", fake_send_prompt):
+                sent = await self.ask(
+                    history, ws, {"type": "prompt", "payload": {"text": "what is it?"}}
+                )
+            chunks = [m for m in sent if m["type"] == "chunk"]
+            assert [(m["payload"]["text"], m["payload"]["done"]) for m in chunks] == [
+                ("The answer is 42", False), ("and nothing else", False), ("", True)
+            ]
+
+            sent = await self.ask(history, ws, {"type": "get_history", "payload": {}})
+            logged = {
+                (m["message_type"], m["direction"], m["content"], m["message_id"])
+                for m in sent[0]["payload"]["messages"]
+            }
+            assert logged == {
+                ("prompt", "in", "what is it?", None),
+                ("chunk", "out", "The answer is 42", 2),
+                ("chunk", "out", "and nothing else", 3),
+            }
+
+            sent = await self.ask(
+                history, ws, {"type": "search_history", "payload": {"query": "answer"}}
+            )
+            assert [m["content"] for m in sent[0]["payload"]["results"]] == [
+                "The answer is 42"
+            ]
+        finally:
+            history.manager.active_connections.discard(ws)
+
+    @pytest.mark.asyncio
+    async def test_storage_failure_does_not_interrupt_reply(self, history):
+        async def fake_send_prompt(text):
+            yield {"type": "text", "text": "still delivered", "id": 1}
+
+        ws = AsyncMock()
+        history.manager.active_connections.add(ws)
+        try:
+            with patch.object(history.claude_session, "send_prompt", fake_send_prompt), \
+                    patch.object(history.storage, "log_message",
+                                 AsyncMock(side_effect=RuntimeError("disk full"))):
+                sent = await self.ask(
+                    history, ws, {"type": "prompt", "payload": {"text": "hello"}}
+                )
+        finally:
+            history.manager.active_connections.discard(ws)
+
+        assert [m["type"] for m in sent] == ["chunk", "chunk"]
+        assert sent[0]["payload"]["text"] == "still delivered"

@@ -3,7 +3,7 @@
 import asyncio
 import json
 import logging
-from typing import Set, Dict, Any
+from typing import Set, Dict, Any, Optional
 from fastapi import WebSocket, WebSocketDisconnect
 
 from claude_session import claude_session
@@ -29,6 +29,11 @@ KEY_SEQUENCES: Dict[str, bytes] = {
 }
 
 
+def session_status() -> Dict[str, str]:
+    """State of the Claude session; print mode spawns one process per prompt."""
+    return {"claude": "ready"}
+
+
 class ConnectionManager:
     """Manages WebSocket connections."""
 
@@ -44,9 +49,7 @@ class ConnectionManager:
         # Send current status
         await self.send_personal(websocket, {
             "type": "status",
-            "payload": {
-                "claude": "ready"  # Always ready in print mode
-            }
+            "payload": session_status()
         })
 
     def disconnect(self, websocket: WebSocket):
@@ -83,8 +86,18 @@ class ConnectionManager:
             "payload": {"text": text, "done": done},
             "id": msg_id
         })
-        # Log to database
-        await storage.log_message("chunk", "out", text, message_id=msg_id)
+        if text:
+            await self.log_history("chunk", "out", text, msg_id)
+
+    async def log_history(
+        self, message_type: str, direction: str, text: str, msg_id: Optional[int] = None
+    ):
+        """Record a message in the conversation history."""
+        # A storage failure must not interrupt the reply being streamed
+        try:
+            await storage.log_message(message_type, direction, text, message_id=msg_id)
+        except Exception as e:
+            logger.error(f"Failed to log {message_type} message: {e}")
 
     async def broadcast_file_change(self, path: str, change_type: str):
         """Broadcast a file change event."""
@@ -109,6 +122,7 @@ async def handle_message(websocket: WebSocket, data: str):
             text = payload.get("text", "")
             if text:
                 logger.info(f"Received prompt: {text[:50]}...")
+                await manager.log_history("prompt", "in", text)
 
                 # Stream response chunks and status messages to WebSocket
                 try:
@@ -126,18 +140,10 @@ async def handle_message(websocket: WebSocket, data: str):
                             })
                         elif message.get("type") == "text":
                             # Text chunk - show as Claude response
-                            await manager.broadcast({
-                                "type": "chunk",
-                                "payload": {"text": message.get("text", ""), "done": False},
-                                "id": msg_id
-                            })
+                            await manager.broadcast_chunk(message.get("text", ""), msg_id)
 
                     # Send completion marker
-                    await manager.broadcast({
-                        "type": "chunk",
-                        "payload": {"text": "", "done": True},
-                        "id": last_msg_id + 1
-                    })
+                    await manager.broadcast_chunk("", last_msg_id + 1, done=True)
                 except Exception as e:
                     logger.error(f"Error streaming prompt response: {e}")
                     await manager.broadcast({
