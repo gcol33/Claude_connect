@@ -1,0 +1,8 @@
+# Text files are LF in the repository and on disk; the shell scripts run in
+# WSL, where bash rejects CRLF
+* text=auto eol=lf
+
+# cmd.exe scripts need CRLF
+*.bat text eol=crlf
+
+*.png binary
