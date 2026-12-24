@@ -105,11 +105,16 @@ class FileBrowser:
                     if entry.is_dir():
                         child = self._build_tree(entry, child_rel_path, depth - 1)
                     else:
+                        try:
+                            size = entry.stat().st_size
+                        except OSError:
+                            # Dangling symlink or entry removed mid-listing
+                            size = None
                         child = FileNode(
                             name=entry.name,
                             path=child_rel_path,
                             is_dir=False,
-                            size=entry.stat().st_size,
+                            size=size,
                             modified=child_rel_path in self._recently_modified
                         )
 
