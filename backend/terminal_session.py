@@ -5,10 +5,12 @@ Compatible with Unix/WSL (requires PTY support).
 """
 
 import asyncio
+import fcntl
 import logging
 import os
 import pty
 import select
+import shlex
 import struct
 import termios
 from typing import AsyncGenerator, Optional, Callable
@@ -63,8 +65,12 @@ class TerminalSession:
 
                 # Execute command
                 if isinstance(cmd, str):
-                    # Shell string
-                    os.execvpe('/bin/bash', ['/bin/bash', '-l'], env)
+                    # Shell string, run from a login shell so the profile
+                    # (PATH etc.) applies to whatever command is configured
+                    argv = ['/bin/bash', '-l', '-c', 'exec ' + cmd]
+                    if shlex.split(cmd) == ['/bin/bash']:
+                        argv = ['/bin/bash', '-l']
+                    os.execvpe('/bin/bash', argv, env)
                 else:
                     # Command array
                     os.execvpe(cmd[0], cmd, env)
@@ -89,7 +95,7 @@ class TerminalSession:
         if self.master_fd is not None:
             try:
                 size = struct.pack('HHHH', rows, cols, 0, 0)
-                termios.ioctl(self.master_fd, termios.TIOCSWINSZ, size)
+                fcntl.ioctl(self.master_fd, termios.TIOCSWINSZ, size)
                 self.rows = rows
                 self.cols = cols
                 logger.debug(f"Terminal size set to {rows}x{cols}")
