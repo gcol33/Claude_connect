@@ -43,7 +43,7 @@ class FileChangeHandler(FileSystemEventHandler):
         self.callback = callback
         self.working_dir = config.working_dir.resolve()
         self.ignored_patterns = set(config.ignored_patterns)
-        self._debounce: dict = {}  # path -> last_event_time
+        self._debounce: dict = {}  # (path, change_type) -> last_event_time
         self._debounce_delay = 0.5  # seconds
 
     def _get_relative_path(self, abs_path: str) -> Optional[str]:
@@ -63,15 +63,20 @@ class FileChangeHandler(FileSystemEventHandler):
                     return True
         return False
 
-    def _should_process(self, path: str) -> bool:
-        """Check if event should be processed (debouncing)."""
+    def _should_process(self, path: str, change_type: str) -> bool:
+        """Check if event should be processed (debouncing).
+
+        Only repeats of the same change on the same path are dropped: a
+        deletion right after a write is a different change and must go through.
+        """
         now = time.time()
-        last_time = self._debounce.get(path, 0)
+        key = (path, change_type)
+        last_time = self._debounce.get(key, 0)
 
         if now - last_time < self._debounce_delay:
             return False
 
-        self._debounce[path] = now
+        self._debounce[key] = now
         return True
 
     def _handle_event(self, event, change_type: str):
@@ -93,7 +98,7 @@ class FileChangeHandler(FileSystemEventHandler):
             return
 
         # Debounce
-        if not self._should_process(rel_path):
+        if not self._should_process(rel_path, change_type):
             return
 
         # Mark as modified in file browser
