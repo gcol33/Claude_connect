@@ -198,18 +198,11 @@ async def handle_message(websocket: WebSocket, data: str):
                 "type": "status",
                 "payload": {"claude": "restarting"}
             })
-            if claude_session.restart():
-                await manager.broadcast({
-                    "type": "status",
-                    "payload": {"claude": "running"}
-                })
-                # Restart output reader
-                asyncio.create_task(manager.start_output_reader())
-            else:
-                await manager.broadcast({
-                    "type": "status",
-                    "payload": {"claude": "dead"}
-                })
+            claude_session.restart()
+            await manager.broadcast({
+                "type": "status",
+                "payload": {"claude": "running"}
+            })
 
         elif msg_type == "get_files":
             # Get file tree
