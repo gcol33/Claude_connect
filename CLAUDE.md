@@ -82,7 +82,9 @@ claude-connect/
 │   └── config.py            # Settings
 ├── frontend/
 │   ├── index.html           # Single HTML file
-│   ├── app.js               # Main application
+│   ├── core.js              # Client shared by both modes
+│   ├── app.js               # Print mode client
+│   ├── app_terminal.js      # Terminal mode client
 │   ├── style.css            # Mobile-first styles
 │   └── icons/               # PWA icons
 ├── data/                    # Created at runtime

@@ -95,7 +95,8 @@ Phone (Safari) ←→ WebSocket ←→ FastAPI ←→ PTY ←→ Claude CLI
 
 **Frontend** (`frontend/`)
 - `index.html` - Mobile-first single-page app
-- `app.js` - WebSocket client, markdown rendering, file browser
+- `core.js` - Client shared by both modes: WebSocket, messages, markdown rendering, file browser
+- `app.js`, `app_terminal.js` - What differs between print mode and terminal mode
 - `style.css` - iOS-optimized styles with safe areas
 - `manifest.json` - PWA configuration
 

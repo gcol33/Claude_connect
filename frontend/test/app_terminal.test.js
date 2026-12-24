@@ -1,445 +1,112 @@
 /**
- * Tests for app_terminal.js
- * Run with: npm test
+ * Tests of the terminal-mode client (app_terminal.js)
  */
 
-// Mock DOM elements
-const createMockDOM = () => {
-    document.body.innerHTML = `
-        <div class="app">
-            <div class="messages" id="messages"></div>
-            <textarea id="inputField"></textarea>
-            <button id="sendBtn"></button>
-            <button id="attachBtn"></button>
-            <button id="filesBtn"></button>
-            <button id="menuBtn"></button>
-            <div id="menuSheet" class="bottom-sheet"></div>
-            <button id="restartBtn"></button>
-            <button id="clearBtn"></button>
-            <div id="statusDot" class="status-dot"></div>
-            <div id="fileBrowserModal" class="modal"></div>
-            <button id="fileBackBtn"></button>
-            <button id="fileCloseBtn"></button>
-            <input id="fileSearchInput" />
-            <div id="fileTree"></div>
-            <div id="filePreview"></div>
-            <span id="previewFilename"></span>
-            <pre id="previewContent"></pre>
-            <button id="previewCloseBtn"></button>
-            <div id="fileActions"></div>
-            <button id="injectContentBtn"></button>
-            <button id="referencePathBtn"></button>
-            <div id="attachSheet" class="bottom-sheet"></div>
-            <div id="recentFiles"></div>
-            <button id="browseAllBtn"></button>
-        </div>
-    `;
-};
+const { startClient } = require('./harness');
 
-// Mock WebSocket
-class MockWebSocket {
-    constructor(url) {
-        this.url = url;
-        this.readyState = WebSocket.CONNECTING;
-        this.sentMessages = [];
+describe('terminal mode', () => {
+    let client;
+    beforeEach(() => { client = startClient('app_terminal.js'); });
+    afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
-        setTimeout(() => {
-            this.readyState = WebSocket.OPEN;
-            if (this.onopen) this.onopen();
-        }, 0);
-    }
+    const terminal = () => client.$('.terminal-output .raw-output');
+    /** Styled runs of the terminal output as [text, style]. */
+    const spans = () => Array.from(terminal().querySelectorAll('span'))
+        .map(span => [span.textContent, span.getAttribute('style')]);
 
-    send(data) {
-        this.sentMessages.push(JSON.parse(data));
-    }
-
-    close() {
-        this.readyState = WebSocket.CLOSED;
-        if (this.onclose) this.onclose({ code: 1000, reason: 'Normal' });
-    }
-
-    simulateMessage(data) {
-        if (this.onmessage) {
-            this.onmessage({ data: JSON.stringify(data) });
-        }
-    }
-}
-
-// Test: Markdown detection
-describe('Markdown Detection', () => {
-    test('detects headers', () => {
-        const text = '# Header\n## Subheader';
-        expect(isMarkdownLike(text)).toBe(true);
+    test('labels name the terminal', () => {
+        expect(client.$('#restartBtn').textContent.trim()).toBe('Restart Terminal');
+        expect(client.$('.welcome-message p').textContent).toBe('Connected to the terminal');
     });
 
-    test('detects code blocks', () => {
-        const text = '```python\nprint("hello")\n```';
-        expect(isMarkdownLike(text)).toBe(true);
+    test('shows the state of the terminal session', () => {
+        client.socket.receive('status', { terminal: 'stopped' });
+        expect(client.$('#statusDot').className).toBe('status-dot dead');
+        client.socket.receive('status', { terminal: 'running' });
+        expect(client.$('#statusDot').className).toBe('status-dot connected');
     });
 
-    test('detects lists', () => {
-        const text = '- Item 1\n- Item 2';
-        expect(isMarkdownLike(text)).toBe(true);
-    });
-
-    test('detects links', () => {
-        const text = 'Check [this link](https://example.com)';
-        expect(isMarkdownLike(text)).toBe(true);
-    });
-
-    test('detects bold text', () => {
-        const text = 'This is **bold** text';
-        expect(isMarkdownLike(text)).toBe(true);
-    });
-
-    test('does not detect plain text', () => {
-        const text = 'This is plain text without formatting';
-        expect(isMarkdownLike(text)).toBe(false);
-    });
-});
-
-// Test: ANSI color conversion
-describe('ANSI to HTML Conversion', () => {
-    test('converts red color', () => {
-        const ansi = '\x1b[31mRed Text\x1b[0m';
-        const html = ansiToHtml(ansi);
-        expect(html).toContain('color: #e06c75');
-        expect(html).toContain('Red Text');
-    });
-
-    test('converts green color', () => {
-        const ansi = '\x1b[32mGreen Text\x1b[0m';
-        const html = ansiToHtml(ansi);
-        expect(html).toContain('color: #98c379');
-    });
-
-    test('handles bold', () => {
-        const ansi = '\x1b[1mBold Text\x1b[0m';
-        const html = ansiToHtml(ansi);
-        expect(html).toContain('font-weight: bold');
-    });
-
-    test('handles combined styles', () => {
-        const ansi = '\x1b[1;31mBold Red\x1b[0m';
-        const html = ansiToHtml(ansi);
-        expect(html).toContain('font-weight: bold');
-        expect(html).toContain('color: #e06c75');
-    });
-
-    test('escapes HTML', () => {
-        const ansi = '<script>alert("xss")</script>';
-        const html = ansiToHtml(ansi);
-        expect(html).not.toContain('<script>');
-        expect(html).toContain('&lt;script&gt;');
-    });
-});
-
-// Test: WebSocket connection
-describe('WebSocket Connection', () => {
-    beforeEach(() => {
-        createMockDOM();
-        global.WebSocket = MockWebSocket;
-    });
-
-    test('connects to correct URL', () => {
-        const ws = new WebSocket('ws://localhost:8080/ws');
-        expect(ws.url).toBe('ws://localhost:8080/ws');
-    });
-
-    test('sends ping messages', (done) => {
-        const ws = new MockWebSocket('ws://localhost:8080/ws');
-
-        setTimeout(() => {
-            ws.send(JSON.stringify({ type: 'ping' }));
-            expect(ws.sentMessages).toContainEqual({ type: 'ping' });
-            done();
-        }, 10);
-    });
-
-    test('handles connection errors', (done) => {
-        const ws = new MockWebSocket('ws://localhost:8080/ws');
-
-        ws.onerror = (error) => {
-            expect(error).toBeDefined();
-            done();
-        };
-
-        ws.onerror(new Error('Connection failed'));
-    });
-});
-
-// Test: Output handling
-describe('Output Handling', () => {
-    beforeEach(() => {
-        createMockDOM();
-    });
-
-    test('appends text output', () => {
-        const messages = document.getElementById('messages');
-
-        // Simulate receiving output
-        const chunk = { type: 'chunk', payload: { text: 'Hello', done: false } };
-
-        // This would call appendOutputChunk in the actual app
-        // For testing, directly manipulate DOM
-        const msg = document.createElement('div');
-        msg.className = 'message terminal-output';
-        msg.textContent = chunk.payload.text;
-        messages.appendChild(msg);
-
-        expect(messages.textContent).toContain('Hello');
-    });
-
-    test('handles done flag', () => {
-        const messages = document.getElementById('messages');
-
-        const chunk = { type: 'chunk', payload: { text: '', done: true } };
-
-        // Should trigger finishOutputMessage
-        expect(chunk.payload.done).toBe(true);
-    });
-
-    test('escapes HTML in output', () => {
-        const text = '<script>alert("xss")</script>';
-        const escaped = escapeHtml(text);
-
-        expect(escaped).not.toContain('<script>');
-        expect(escaped).toContain('&lt;');
-    });
-});
-
-// Test: Claude mode detection
-describe('Claude Mode Detection', () => {
-    test('activates after markdown threshold', () => {
-        let claudeModeActive = false;
-        let claudeLikeChunkCount = 0;
-        const THRESHOLD = 3;
-
-        const markdownChunks = [
-            '# Header',
-            '```code```',
-            '- list item',
-            'more text'
-        ];
-
-        markdownChunks.forEach(chunk => {
-            if (isMarkdownLike(chunk)) {
-                claudeLikeChunkCount++;
-                if (claudeLikeChunkCount >= THRESHOLD) {
-                    claudeModeActive = true;
-                }
-            }
+    describe('ANSI styles', () => {
+        test('colors and bold, alone and combined', () => {
+            client.output('\x1b[31mred\x1b[0m \x1b[1mbold\x1b[m \x1b[1;92mboth\x1b[0m plain');
+            expect(terminal().textContent).toBe('red bold both plain');
+            expect(spans()).toEqual([
+                ['red', 'color: #e06c75'],
+                ['bold', 'font-weight: bold'],
+                ['both', 'font-weight: bold; color: #98c379'],
+            ]);
         });
 
-        expect(claudeModeActive).toBe(true);
-        expect(claudeLikeChunkCount).toBeGreaterThanOrEqual(THRESHOLD);
-    });
-
-    test('stays in terminal mode for plain text', () => {
-        let claudeModeActive = false;
-        let claudeLikeChunkCount = 0;
-        const THRESHOLD = 3;
-
-        const plainChunks = [
-            'plain text',
-            'more plain text',
-            'still plain',
-            'no markdown here'
-        ];
-
-        plainChunks.forEach(chunk => {
-            if (isMarkdownLike(chunk)) {
-                claudeLikeChunkCount++;
-                if (claudeLikeChunkCount >= THRESHOLD) {
-                    claudeModeActive = true;
-                }
-            }
+        test('two-digit codes, as ls writes them', () => {
+            client.output('\x1b[0m\x1b[01;34mdir\x1b[0m');
+            expect(spans()).toEqual([['dir', 'font-weight: bold; color: #61afef']]);
         });
 
-        expect(claudeModeActive).toBe(false);
-    });
-});
-
-// Test: User input
-describe('User Input', () => {
-    beforeEach(() => {
-        createMockDOM();
-    });
-
-    test('shows user message in UI', () => {
-        const messages = document.getElementById('messages');
-        const text = 'test command';
-
-        const userMsg = document.createElement('div');
-        userMsg.className = 'message user-message';
-        userMsg.textContent = text;
-        messages.appendChild(userMsg);
-
-        expect(messages.textContent).toContain(text);
-    });
-
-    test('clears input after send', () => {
-        const input = document.getElementById('inputField');
-        input.value = 'test command';
-
-        // Simulate send
-        const text = input.value;
-        input.value = '';
-
-        expect(input.value).toBe('');
-        expect(text).toBe('test command');
-    });
-});
-
-// Test: File browser
-describe('File Browser', () => {
-    beforeEach(() => {
-        createMockDOM();
-    });
-
-    test('opens file browser modal', () => {
-        const modal = document.getElementById('fileBrowserModal');
-        modal.classList.add('open');
-
-        expect(modal.classList.contains('open')).toBe(true);
-    });
-
-    test('closes file browser modal', () => {
-        const modal = document.getElementById('fileBrowserModal');
-        modal.classList.add('open');
-        modal.classList.remove('open');
-
-        expect(modal.classList.contains('open')).toBe(false);
-    });
-
-    test('displays file tree', () => {
-        const fileTree = document.getElementById('fileTree');
-
-        const tree = {
-            name: 'root',
-            children: [
-                { name: 'file1.txt', is_dir: false },
-                { name: 'folder', is_dir: true }
-            ]
-        };
-
-        // Simulate rendering tree
-        tree.children.forEach(item => {
-            const div = document.createElement('div');
-            div.className = 'file-item';
-            div.textContent = item.name;
-            fileTree.appendChild(div);
+        test('codes that end one attribute', () => {
+            client.output('\x1b[1;31ma\x1b[22mb\x1b[39mc');
+            expect(terminal().textContent).toBe('abc');
+            expect(spans()).toEqual([
+                ['a', 'font-weight: bold; color: #e06c75'],
+                ['b', 'color: #e06c75'],
+            ]);
         });
 
-        expect(fileTree.children.length).toBe(2);
-    });
-});
-
-// Test: Status indicators
-describe('Status Indicators', () => {
-    beforeEach(() => {
-        createMockDOM();
-    });
-
-    test('shows thinking indicator', () => {
-        const messages = document.getElementById('messages');
-
-        const thinking = document.createElement('div');
-        thinking.id = 'thinking-indicator';
-        thinking.className = 'thinking-indicator';
-        messages.appendChild(thinking);
-
-        expect(document.getElementById('thinking-indicator')).toBeTruthy();
+        test('extended colors', () => {
+            client.output(
+                '\x1b[38;5;196ma\x1b[38;5;244mb\x1b[38;2;1;2;3mc\x1b[0m\x1b[48;5;1md\x1b[38;5;9me'
+            );
+            expect(terminal().textContent).toBe('abcde');
+            expect(spans()).toEqual([
+                ['a', 'color: rgb(255, 0, 0)'],
+                ['b', 'color: rgb(128, 128, 128)'],
+                ['c', 'color: rgb(1, 2, 3)'],
+                ['e', 'color: #e06c75'],
+            ]);
+        });
     });
 
-    test('hides thinking indicator', () => {
-        const messages = document.getElementById('messages');
-
-        const thinking = document.createElement('div');
-        thinking.id = 'thinking-indicator';
-        messages.appendChild(thinking);
-
-        thinking.remove();
-
-        expect(document.getElementById('thinking-indicator')).toBeFalsy();
+    test('drops prompt and cursor sequences', () => {
+        client.output('\x1b[?2004h\x1b]0;user@host: ~\x07$ ls\r\n\x1b[?2004l\rfile\x1b[K\r\n');
+        expect(terminal().textContent).toBe('$ ls\nfile\n');
     });
 
-    test('updates status dot', () => {
-        const statusDot = document.getElementById('statusDot');
-
-        statusDot.className = 'status-dot connected';
-        expect(statusDot.classList.contains('connected')).toBe(true);
-
-        statusDot.className = 'status-dot connecting';
-        expect(statusDot.classList.contains('connecting')).toBe(true);
+    test('a sequence cut between two chunks', () => {
+        client.output('a\x1b[3');
+        expect(terminal().textContent).toBe('a');
+        client.output('1mb');
+        expect(terminal().textContent).toBe('ab');
+        expect(spans()).toEqual([['b', 'color: #e06c75']]);
     });
-});
 
-// Helper function that would be in app_terminal.js
-function isMarkdownLike(text) {
-    const markdownPatterns = [
-        /^#{1,6}\s/m,
-        /```[\s\S]*?```/,
-        /^\s*[-*+]\s/m,
-        /^\s*\d+\.\s/m,
-        /\[.*?\]\(.*?\)/,
-        /\*\*.*?\*\*/,
-        /__.*?__/,
-        /\*.*?\*/,
-        /_.*?_/,
-        /^>/m,
-        /\|.*\|/m,
-    ];
-    return markdownPatterns.some(pattern => pattern.test(text));
-}
+    test('a line rewritten after a carriage return shows its last state', () => {
+        client.output('\x1b[32m 10%\r 50%\r100%\r\ndone');
+        expect(terminal().textContent).toBe('100%\ndone');
+    });
 
-function escapeHtml(text) {
-    const div = document.createElement('div');
-    div.textContent = text;
-    return div.innerHTML;
-}
+    describe('Claude detection', () => {
+        const chunks = ['# Header\r\n', '\r\n- \x1b[1mitem\x1b[0m\r\n', '\r\n1. first\r\n'];
 
-function ansiToHtml(text) {
-    const ansiColors = {
-        '30': 'color: #000',
-        '31': 'color: #e06c75',
-        '32': 'color: #98c379',
-        '33': 'color: #e5c07b',
-        '34': 'color: #61afef',
-        '35': 'color: #c678dd',
-        '36': 'color: #56b6c2',
-        '37': 'color: #abb2bf',
-    };
-
-    let html = escapeHtml(text);
-    let styleStack = [];
-
-    html = html.replace(/\x1b\[([0-9;]+)m/g, (match, codes) => {
-        const codeList = codes.split(';');
-        let result = '';
-
-        codeList.forEach(code => {
-            if (code === '0') {
-                while (styleStack.length > 0) {
-                    result += '</span>';
-                    styleStack.pop();
-                }
-            } else if (code === '1') {
-                result += '<span style="font-weight: bold">';
-                styleStack.push('bold');
-            } else if (ansiColors[code]) {
-                result += `<span style="${ansiColors[code]}">`;
-                styleStack.push('color');
-            }
+        test('renders Markdown from the third markdown-like chunk', () => {
+            client.output(...chunks.slice(0, 2));
+            expect(client.messages('claude-message')).toHaveLength(0);
+            client.output(chunks[2]);
+            const message = client.messages('claude-message')[0];
+            expect(message.querySelector('h1').textContent).toBe('Header');
+            expect(message.querySelector('ul li').textContent.trim()).toBe('item');
         });
 
-        return result;
+        test('keeps plain output as terminal text', () => {
+            client.output('plain', ' more', ' still', ' text');
+            expect(client.messages('claude-message')).toHaveLength(0);
+            expect(terminal().textContent).toBe('plain more still text');
+        });
+
+        test('starts again with the next command', () => {
+            client.output(...chunks);
+            client.type('ls');
+            client.output('# one');
+            expect(client.messages('claude-message')).toHaveLength(1);
+            expect(terminal().textContent).toBe('# one');
+        });
     });
-
-    while (styleStack.length > 0) {
-        html += '</span>';
-        styleStack.pop();
-    }
-
-    return html;
-}
+});

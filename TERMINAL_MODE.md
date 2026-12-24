@@ -21,7 +21,7 @@ I've created a terminal emulator version of Claude Connect that works like Termi
    - Supports special keys (ESC, TAB, arrows, etc.)
 
 3. **frontend/app_terminal.js**
-   - Hybrid terminal/Claude UI
+   - Hybrid terminal/Claude UI on top of `core.js`, which both modes share
    - Auto-detects Claude output and renders markdown
    - Supports ANSI color codes for terminal output
    - Preserves all Claude features (thinking indicators, code highlighting, etc.)
@@ -233,8 +233,8 @@ export CLAUDE_CONNECT_PORT="8080"
 ### Frontend Rendering
 
 **app_terminal.js:**
-1. Receives chunks via WebSocket
-2. Buffers output (debounced rendering)
+1. Receives chunks via WebSocket (`core.js`)
+2. Buffers output, rendered at most every 100 ms (`core.js`)
 3. Detects Claude vs terminal output
 4. Renders markdown (Claude) or ANSI (terminal)
 5. Adds timestamps and copy buttons

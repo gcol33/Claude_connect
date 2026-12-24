@@ -1,16 +1,264 @@
 /**
- * Claude Connect - Mobile-first web UI for Claude CLI
+ * Shared client of Claude Connect: connection, messages, input and file browser.
+ *
+ * A mode script (app.js, app_terminal.js) calls ConnectClient.start(mode) with
+ *   name           Name used in the console log
+ *   thinkingLabel  Text of the indicator shown until the first output
+ *   clearedHint    Second line of the message shown after clearing the display
+ *   copyTitle      Tooltip of the button that copies a whole reply
+ *   sync           Whether to ask for missed messages after connecting
+ *   sessionStatus  (payload) => session state from a "status" message
+ *   createFormat   () => format of one output message:
+ *                    add(chunk)          sees each chunk as it arrives
+ *                    markdown(text)      Markdown source, or null for plain output
+ *                    plainClass          class of a plain output message
+ *                    plainHtml(text)     HTML of plain output
+ *   labels         Optional texts replacing those in index.html:
+ *                  welcome, placeholder, restart
  */
 
 (function() {
     'use strict';
 
-    // ===================
-    // Configuration
-    // ===================
     const WS_RECONNECT_DELAY = 500;
     const WS_MAX_DELAY = 5000;
-    const PING_INTERVAL = 25000;
+    const PING_INTERVAL = 5000; // Aggressive keepalive for mobile Safari
+    const RENDER_INTERVAL = 100;
+
+    const COPY_ICON = `
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+            <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+        </svg>
+    `;
+    const FOLDER_ICON = '<svg class="file-icon folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
+    const FILE_ICON = '<svg class="file-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+    const CHEVRON_ICON = '<svg class="file-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>';
+
+    let mode = null;
+    let elements = null;
+
+    // ===================
+    // Text Formatting
+    // ===================
+    function escapeHtml(text) {
+        const div = document.createElement('div');
+        div.textContent = text;
+        return div.innerHTML;
+    }
+
+    if (typeof marked !== 'undefined') {
+        marked.use({
+            gfm: true,
+            breaks: true,
+            renderer: {
+                // Output is text: tags in it are shown, not interpreted
+                html: (html) => escapeHtml(html)
+            },
+            walkTokens(token) {
+                if ((token.type === 'link' || token.type === 'image') &&
+                    /^\s*(javascript|vbscript|data):/i.test(token.href)) {
+                    token.href = '#';
+                }
+            }
+        });
+    }
+
+    function isMarkdownLike(text) {
+        // Heuristic to detect if text looks like markdown
+        const markdownPatterns = [
+            /^#{1,6}\s/m,          // Headers
+            /```[\s\S]*?```/,      // Code blocks
+            /^\s*[-*+]\s/m,        // Lists
+            /^\s*\d+\.\s/m,        // Numbered lists
+            /\[.*?\]\(.*?\)/,      // Links
+            /\*\*.*?\*\*/,         // Bold
+            /__.*?__/,             // Bold alt
+            /\*.*?\*/,             // Italic
+            /_.*?_/,               // Italic alt
+            /^>/m,                 // Blockquotes
+            /\|.*\|/m,             // Tables
+        ];
+        return markdownPatterns.some(pattern => pattern.test(text));
+    }
+
+    function renderMarkdownOutput(text) {
+        try {
+            const html = marked.parse(text);
+            return html;
+        } catch (e) {
+            console.error('Markdown rendering error:', e);
+            return escapeHtml(text);
+        }
+    }
+
+    function addCopyButton(container, className, title, getText) {
+        const copyBtn = document.createElement('button');
+        copyBtn.className = className;
+        copyBtn.title = title;
+        copyBtn.innerHTML = COPY_ICON;
+        copyBtn.addEventListener('click', () => {
+            navigator.clipboard.writeText(getText());
+            copyBtn.classList.add('copied');
+            setTimeout(() => copyBtn.classList.remove('copied'), 2000);
+        });
+        container.appendChild(copyBtn);
+    }
+
+    function highlightCodeBlocks(container) {
+        if (typeof hljs === 'undefined') return;
+
+        container.querySelectorAll('pre code:not(.hljs)').forEach((block) => {
+            hljs.highlightElement(block);
+
+            const pre = block.parentElement;
+            pre.style.position = 'relative';
+            addCopyButton(pre, 'copy-btn', 'Copy code', () => block.textContent);
+        });
+    }
+
+    // ===================
+    // Wake Lock
+    // ===================
+    let wakeLock = null;
+
+    async function requestWakeLock() {
+        try {
+            if ('wakeLock' in navigator) {
+                wakeLock = await navigator.wakeLock.request('screen');
+                console.log('[WakeLock] Acquired');
+                wakeLock.addEventListener('release', () => {
+                    console.log('[WakeLock] Released');
+                });
+            }
+        } catch (err) {
+            console.log('[WakeLock] Failed:', err);
+        }
+    }
+
+    function releaseWakeLock() {
+        if (wakeLock) {
+            wakeLock.release();
+            wakeLock = null;
+        }
+    }
+
+    // ===================
+    // Output Handling
+    // ===================
+    let pendingPrompt = null; // Sent, and no output received yet
+    let output = null; // Message being received: { text, element, format }
+    let renderTimer = null;
+
+    function appendOutputChunk(text) {
+        hideThinkingIndicator();
+        hideProgressBar();
+        pendingPrompt = null;
+        releaseWakeLock();
+
+        if (!output) {
+            output = { text: '', element: null, format: mode.createFormat() };
+        }
+        output.text += text;
+        output.format.add(text);
+
+        // A pending render already covers this chunk. Restarting the timer
+        // instead would show nothing while output arrives continuously.
+        if (!renderTimer) {
+            renderTimer = setTimeout(renderOutput, RENDER_INTERVAL);
+        }
+    }
+
+    function renderOutput() {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+
+        if (!output.element) {
+            removeWelcomeMessage();
+            output.element = document.createElement('div');
+            elements.messages.appendChild(output.element);
+        }
+
+        const { text, element, format } = output;
+        const markdown = format.markdown(text);
+
+        if (markdown !== null) {
+            element.className = 'message claude-message';
+            element.innerHTML = renderMarkdownOutput(markdown);
+            highlightCodeBlocks(element);
+        } else {
+            element.className = 'message ' + format.plainClass;
+            element.innerHTML = `<pre class="raw-output">${format.plainHtml(text)}</pre>`;
+        }
+
+        scrollToBottom();
+    }
+
+    function finishOutputMessage() {
+        hideThinkingIndicator();
+        hideProgressBar();
+        pendingPrompt = null;
+        releaseWakeLock();
+
+        if (!output) return;
+
+        renderOutput();
+        appendTimestamp(output.element);
+
+        const markdown = output.format.markdown(output.text);
+        if (markdown !== null) {
+            addCopyButton(output.element, 'message-copy-btn', mode.copyTitle, () => markdown);
+        }
+
+        output = null;
+    }
+
+    function showThinkingIndicator() {
+        // Remove any existing thinking indicator
+        hideThinkingIndicator();
+
+        const thinking = document.createElement('div');
+        thinking.className = 'thinking-indicator';
+        thinking.id = 'thinking-indicator';
+        thinking.innerHTML = `
+            <div class="thinking-spinner"></div>
+            <div class="thinking-text">
+                <span>${escapeHtml(mode.thinkingLabel)}</span><span class="thinking-dots"></span>
+            </div>
+        `;
+
+        elements.messages.appendChild(thinking);
+        scrollToBottom();
+    }
+
+    function hideThinkingIndicator() {
+        const thinking = document.getElementById('thinking-indicator');
+        if (thinking) {
+            thinking.remove();
+        }
+    }
+
+    function showProgressBar() {
+        // Create progress bar if it doesn't exist
+        let progressBar = document.getElementById('progress-bar');
+        if (!progressBar) {
+            progressBar = document.createElement('div');
+            progressBar.id = 'progress-bar';
+            progressBar.className = 'progress-bar';
+            progressBar.innerHTML = '<div class="progress-bar-fill"></div>';
+            document.querySelector('.app').prepend(progressBar);
+        }
+    }
+
+    function hideProgressBar() {
+        const progressBar = document.getElementById('progress-bar');
+        if (progressBar) {
+            // Fade out. Without the id, a new bar can be shown meanwhile.
+            progressBar.removeAttribute('id');
+            progressBar.style.opacity = '0';
+            setTimeout(() => progressBar.remove(), 300);
+        }
+    }
 
     // ===================
     // State
@@ -19,56 +267,65 @@
     let reconnectDelay = WS_RECONNECT_DELAY;
     let lastMessageId = 0;
     let pingTimer = null;
+    let reconnectTimer = null;
     let isConnected = false;
 
     // File browser state
-    let currentPath = '';
     let selectedFile = null;
     let selectedFileContent = null;
     let recentFiles = [];
     let modifiedFiles = new Set();
-    let pathHistory = [];
 
     // ===================
     // DOM Elements
     // ===================
-    const elements = {
-        // Main UI
-        messages: document.getElementById('messages'),
-        inputField: document.getElementById('inputField'),
-        sendBtn: document.getElementById('sendBtn'),
-        attachBtn: document.getElementById('attachBtn'),
-        filesBtn: document.getElementById('filesBtn'),
-        menuBtn: document.getElementById('menuBtn'),
-        menuSheet: document.getElementById('menuSheet'),
-        restartBtn: document.getElementById('restartBtn'),
-        clearBtn: document.getElementById('clearBtn'),
-        statusDot: document.getElementById('statusDot'),
+    function findElements() {
+        return {
+            // Main UI
+            messages: document.getElementById('messages'),
+            inputField: document.getElementById('inputField'),
+            sendBtn: document.getElementById('sendBtn'),
+            attachBtn: document.getElementById('attachBtn'),
+            filesBtn: document.getElementById('filesBtn'),
+            menuBtn: document.getElementById('menuBtn'),
+            menuSheet: document.getElementById('menuSheet'),
+            restartBtn: document.getElementById('restartBtn'),
+            clearBtn: document.getElementById('clearBtn'),
+            statusDot: document.getElementById('statusDot'),
 
-        // File browser modal
-        fileBrowserModal: document.getElementById('fileBrowserModal'),
-        fileBackBtn: document.getElementById('fileBackBtn'),
-        fileCloseBtn: document.getElementById('fileCloseBtn'),
-        fileSearchInput: document.getElementById('fileSearchInput'),
-        fileTree: document.getElementById('fileTree'),
-        filePreview: document.getElementById('filePreview'),
-        previewFilename: document.getElementById('previewFilename'),
-        previewContent: document.getElementById('previewContent'),
-        previewCloseBtn: document.getElementById('previewCloseBtn'),
-        fileActions: document.getElementById('fileActions'),
-        injectContentBtn: document.getElementById('injectContentBtn'),
-        referencePathBtn: document.getElementById('referencePathBtn'),
+            // File browser modal
+            fileBrowserModal: document.getElementById('fileBrowserModal'),
+            fileBackBtn: document.getElementById('fileBackBtn'),
+            fileCloseBtn: document.getElementById('fileCloseBtn'),
+            fileSearchInput: document.getElementById('fileSearchInput'),
+            fileTree: document.getElementById('fileTree'),
+            filePreview: document.getElementById('filePreview'),
+            previewFilename: document.getElementById('previewFilename'),
+            previewContent: document.getElementById('previewContent'),
+            previewCloseBtn: document.getElementById('previewCloseBtn'),
+            fileActions: document.getElementById('fileActions'),
+            injectContentBtn: document.getElementById('injectContentBtn'),
+            referencePathBtn: document.getElementById('referencePathBtn'),
 
-        // Quick attach sheet
-        attachSheet: document.getElementById('attachSheet'),
-        recentFiles: document.getElementById('recentFiles'),
-        browseAllBtn: document.getElementById('browseAllBtn'),
-    };
+            // Quick attach sheet
+            attachSheet: document.getElementById('attachSheet'),
+            recentFiles: document.getElementById('recentFiles'),
+            browseAllBtn: document.getElementById('browseAllBtn'),
+        };
+    }
 
     // ===================
     // WebSocket
     // ===================
     function connect() {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+
+        // A second socket would receive, and show, every message again
+        if (ws && (ws.readyState === WebSocket.CONNECTING || ws.readyState === WebSocket.OPEN)) {
+            return;
+        }
+
         const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
         const wsUrl = `${protocol}//${location.host}/ws`;
 
@@ -83,21 +340,35 @@
             reconnectDelay = WS_RECONNECT_DELAY;
             setStatus('connected');
 
-            // Request missed messages
-            send({ type: 'sync', payload: { since: lastMessageId } });
+            if (mode.sync) {
+                // Request missed messages
+                send({ type: 'sync', payload: { since: lastMessageId } });
+            }
 
             // Start ping timer
             startPing();
+
+            // Resend pending prompt if reconnected during thinking
+            if (pendingPrompt) {
+                console.log('[WS] Resending prompt after reconnect');
+                send({ type: 'prompt', payload: { text: pendingPrompt } });
+            }
         };
 
-        ws.onclose = () => {
-            console.log('WebSocket closed');
+        ws.onclose = (event) => {
+            console.log('WebSocket closed', event.code, event.reason);
             isConnected = false;
             setStatus('connecting');
             stopPing();
+            releaseWakeLock();
+
+            // Show error if unexpected close during thinking
+            if (pendingPrompt && event.code !== 1000) {
+                showError('Connection lost. Reconnecting...');
+            }
 
             // Reconnect
-            setTimeout(connect, reconnectDelay);
+            reconnectTimer = setTimeout(connect, reconnectDelay);
             reconnectDelay = Math.min(reconnectDelay * 1.5, WS_MAX_DELAY);
         };
 
@@ -112,8 +383,32 @@
 
     function send(msg) {
         if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify(msg));
+            try {
+                ws.send(JSON.stringify(msg));
+                console.log('[WS] Sent:', msg.type);
+            } catch (e) {
+                console.error('[WS] Send failed:', e);
+                showError('Failed to send message');
+            }
+        } else {
+            console.warn('[WS] Not connected, state:', ws ? ws.readyState : 'null');
+            showError('Not connected. Please wait...');
+            // Try to reconnect
+            if (!ws || ws.readyState === WebSocket.CLOSED) {
+                connect();
+            }
         }
+    }
+
+    function showError(message) {
+        const errorDiv = document.createElement('div');
+        errorDiv.className = 'message error-message';
+        errorDiv.textContent = message;
+        elements.messages.appendChild(errorDiv);
+        scrollToBottom();
+
+        // Auto-remove after 5 seconds
+        setTimeout(() => errorDiv.remove(), 5000);
     }
 
     function startPing() {
@@ -136,12 +431,27 @@
     function handleMessage(msg) {
         switch (msg.type) {
             case 'chunk':
-                appendOutput(msg.payload.text);
+                if (msg.payload.done) {
+                    finishOutputMessage();
+                } else {
+                    appendOutputChunk(msg.payload.text);
+                }
+                if (msg.id) lastMessageId = msg.id;
+                break;
+
+            case 'status_log':
+                // Terminal-style status messages
+                showStatusLog(msg.payload.text);
                 if (msg.id) lastMessageId = msg.id;
                 break;
 
             case 'status':
                 handleStatus(msg.payload);
+                break;
+
+            case 'error':
+                finishOutputMessage();
+                showError(msg.payload.message);
                 break;
 
             case 'pong':
@@ -170,10 +480,10 @@
     }
 
     function handleStatus(payload) {
-        const status = payload.claude;
-        console.log('Claude status:', status);
+        const status = mode.sessionStatus(payload);
+        console.log('Session status:', status);
 
-        if (status === 'dead') {
+        if (status === 'dead' || status === 'stopped') {
             setStatus('dead');
         } else if (status === 'running') {
             setStatus('connected');
@@ -187,47 +497,45 @@
         elements.statusDot.className = 'status-dot ' + status;
     }
 
-    function appendOutput(text) {
-        // Remove welcome message if present
+    function removeWelcomeMessage() {
         const welcome = elements.messages.querySelector('.welcome-message');
         if (welcome) {
             welcome.remove();
         }
+    }
 
-        // Get or create output container
-        let output = elements.messages.querySelector('.output');
-        if (!output) {
-            output = document.createElement('div');
-            output.className = 'output';
-            elements.messages.appendChild(output);
-        }
+    function appendTimestamp(message) {
+        const timestamp = document.createElement('div');
+        timestamp.className = 'message-timestamp';
+        timestamp.textContent = new Date().toLocaleTimeString();
+        message.appendChild(timestamp);
+    }
 
-        // Append text
-        output.textContent += text;
+    function showStatusLog(text) {
+        removeWelcomeMessage();
 
-        // Auto-scroll to bottom
+        // Create terminal-style status log entry
+        const logEntry = document.createElement('div');
+        logEntry.className = 'status-log';
+        logEntry.textContent = text;
+        elements.messages.appendChild(logEntry);
         scrollToBottom();
     }
 
     function showUserInput(text) {
-        const welcome = elements.messages.querySelector('.welcome-message');
-        if (welcome) {
-            welcome.remove();
+        removeWelcomeMessage();
+
+        // Finish any pending output message
+        if (output) {
+            finishOutputMessage();
         }
 
-        let output = elements.messages.querySelector('.output');
-        if (!output) {
-            output = document.createElement('div');
-            output.className = 'output';
-            elements.messages.appendChild(output);
-        }
+        const userMsg = document.createElement('div');
+        userMsg.className = 'message user-message';
+        userMsg.innerHTML = `<div class="message-content">${escapeHtml(text)}</div>`;
+        appendTimestamp(userMsg);
 
-        // Add styled user input
-        const inputEl = document.createElement('div');
-        inputEl.className = 'user-input';
-        inputEl.textContent = '> ' + text;
-        output.appendChild(inputEl);
-
+        elements.messages.appendChild(userMsg);
         scrollToBottom();
     }
 
@@ -236,10 +544,15 @@
     }
 
     function clearDisplay() {
+        // Output still arriving starts a new message
+        clearTimeout(renderTimer);
+        renderTimer = null;
+        output = null;
+
         elements.messages.innerHTML = `
             <div class="welcome-message">
                 <p>Display cleared</p>
-                <p class="hint">Claude session is still active</p>
+                <p class="hint">${escapeHtml(mode.clearedHint)}</p>
             </div>
         `;
     }
@@ -252,7 +565,18 @@
         if (!text) return;
 
         showUserInput(text);
+
+        // Store prompt in case connection drops
+        pendingPrompt = text;
+
         send({ type: 'prompt', payload: { text } });
+
+        // Show thinking indicator and progress bar
+        showThinkingIndicator();
+        showProgressBar();
+
+        // Keep screen awake during thinking
+        requestWakeLock();
 
         elements.inputField.value = '';
         autoResizeInput();
@@ -390,8 +714,6 @@
     // ===================
     function openFileBrowser() {
         elements.fileBrowserModal.classList.add('open');
-        currentPath = '';
-        pathHistory = [];
         requestFileTree('');
     }
 
@@ -413,7 +735,7 @@
 
     function handleFileTree(payload) {
         if (payload.error) {
-            elements.fileTree.innerHTML = `<div class="empty-state">${payload.error}</div>`;
+            elements.fileTree.innerHTML = `<div class="empty-state">${escapeHtml(payload.error)}</div>`;
             return;
         }
 
@@ -430,16 +752,11 @@
             itemEl.dataset.path = item.path;
             itemEl.dataset.isDir = item.is_dir;
 
-            // Icon
-            const iconSvg = item.is_dir
-                ? '<svg class="file-icon folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>'
-                : '<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
-
             itemEl.innerHTML = `
-                ${iconSvg}
+                ${item.is_dir ? FOLDER_ICON : FILE_ICON}
                 <span class="file-name">${escapeHtml(item.name)}</span>
                 ${item.modified ? '<span class="file-modified"></span>' : ''}
-                ${item.is_dir ? '<svg class="file-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="9 18 15 12 9 6"/></svg>' : ''}
+                ${item.is_dir ? CHEVRON_ICON : ''}
             `;
 
             itemEl.addEventListener('click', () => handleFileItemClick(item, itemEl));
@@ -459,12 +776,6 @@
         if (item.is_dir) {
             // Toggle folder expansion
             itemEl.classList.toggle('expanded');
-
-            // If expanding and no children loaded yet, fetch them
-            const childContainer = itemEl.nextElementSibling;
-            if (itemEl.classList.contains('expanded') && childContainer && !childContainer.hasChildNodes()) {
-                // Could fetch deeper tree here if needed
-            }
         } else {
             // Select file
             selectFile(item, itemEl);
@@ -493,6 +804,7 @@
         if (payload.error) {
             elements.previewFilename.textContent = 'Error';
             elements.previewContent.textContent = payload.error;
+            selectedFileContent = null;
             showFilePreview();
             return;
         }
@@ -526,7 +838,8 @@
 
         // Update UI if file browser is open
         if (elements.fileBrowserModal.classList.contains('open')) {
-            const fileItem = elements.fileTree.querySelector(`[data-path="${path}"]`);
+            const fileItem = Array.from(elements.fileTree.querySelectorAll('.file-item'))
+                .find(el => el.dataset.path === path);
             if (fileItem) {
                 if (modifiedFiles.has(path)) {
                     fileItem.classList.add('modified');
@@ -560,12 +873,8 @@
             itemEl.dataset.path = item.path;
             itemEl.dataset.isDir = item.is_dir;
 
-            const iconSvg = item.is_dir
-                ? '<svg class="file-icon folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>'
-                : '<svg class="file-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
-
             itemEl.innerHTML = `
-                ${iconSvg}
+                ${item.is_dir ? FOLDER_ICON : FILE_ICON}
                 <span class="file-name">${escapeHtml(item.path)}</span>
             `;
 
@@ -607,10 +916,7 @@
             const itemEl = document.createElement('div');
             itemEl.className = 'recent-file-item';
             itemEl.innerHTML = `
-                <svg class="file-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-                    <polyline points="14 2 14 8 20 8"/>
-                </svg>
+                ${FILE_ICON}
                 <span class="file-name">${escapeHtml(file.name)}</span>
             `;
 
@@ -725,14 +1031,7 @@
         // File browser controls
         elements.fileCloseBtn.addEventListener('click', closeFileBrowser);
 
-        elements.fileBackBtn.addEventListener('click', () => {
-            if (pathHistory.length > 0) {
-                currentPath = pathHistory.pop();
-                requestFileTree(currentPath);
-            } else {
-                closeFileBrowser();
-            }
-        });
+        elements.fileBackBtn.addEventListener('click', closeFileBrowser);
 
         elements.previewCloseBtn.addEventListener('click', hideFilePreview);
 
@@ -747,33 +1046,38 @@
             clearTimeout(searchTimeout);
 
             if (query.length === 0) {
-                requestFileTree(currentPath);
+                requestFileTree('');
                 return;
             }
 
             if (query.length >= 2) {
                 searchTimeout = setTimeout(() => {
-                    send({ type: 'search_files', payload: { query, path: currentPath } });
+                    send({ type: 'search_files', payload: { query, path: '' } });
                 }, 300);
             }
         });
     }
 
     // ===================
-    // Utilities
-    // ===================
-    function escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    }
-
-    // ===================
     // Initialize
     // ===================
-    function init() {
-        console.log('Claude Connect initializing...');
+    function applyLabels({ welcome, placeholder, restart }) {
+        if (welcome) {
+            elements.messages.querySelector('.welcome-message p').textContent = welcome;
+        }
+        if (placeholder) {
+            elements.inputField.placeholder = placeholder;
+        }
+        if (restart) {
+            elements.restartBtn.querySelector('span').textContent = restart;
+        }
+    }
 
+    function init() {
+        console.log(`${mode.name} initializing...`);
+
+        elements = findElements();
+        applyLabels(mode.labels || {});
         setupEventListeners();
         setupControlStrip();
         setupBottomSheets();
@@ -783,13 +1087,19 @@
         // Connect to WebSocket
         connect();
 
-        console.log('Claude Connect ready');
+        console.log(`${mode.name} ready`);
     }
 
-    // Start when DOM is ready
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', init);
-    } else {
-        init();
+    function start(clientMode) {
+        mode = clientMode;
+
+        // Start when DOM is ready
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', init);
+        } else {
+            init();
+        }
     }
+
+    window.ConnectClient = { start, escapeHtml, isMarkdownLike };
 })();

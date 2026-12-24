@@ -11,7 +11,7 @@ Comprehensive testing documentation for Terminal Connect's terminal mode.
 - **conftest.py** - Shared fixtures and test utilities
 
 ### Frontend Tests (JavaScript)
-- **app_terminal.test.js** - UI, rendering, Claude detection, ANSI colors
+- **core.test.js**, **app.test.js**, **app_terminal.test.js** - Shared client, print mode, terminal mode
 
 ### Total Coverage
 - **70+ test cases**
@@ -160,32 +160,24 @@ async def test_terminal_output_broadcast():
         client.send_json.assert_called()
 ```
 
-### app_terminal.test.js
+### Frontend tests
 
-Frontend tests for UI and rendering.
+The tests load `index.html` and the real scripts into jsdom, with the versions
+of marked and highlight.js that the page uses. `test/harness.js` stands in for
+the server side of the WebSocket.
 
-**Coverage:**
-- ✅ Markdown detection
-- ✅ ANSI color conversion
-- ✅ WebSocket connection
-- ✅ Output handling
-- ✅ Claude mode detection
-- ✅ User input
-- ✅ File browser UI
-- ✅ Status indicators
+- `core.test.js` - what both modes share, run once per mode: connection and
+  reconnection, input, control strip, output messages, menu, file browser
+- `app.test.js` - print mode: sync, session state, Markdown, copy buttons
+- `app_terminal.test.js` - terminal mode: ANSI styles, escape sequences,
+  Claude detection
 
 **Example test:**
 ```javascript
-test('detects code blocks', () => {
-    const text = '```python\nprint("hello")\n```';
-    expect(isMarkdownLike(text)).toBe(true);
-});
-
-test('converts ANSI red color', () => {
-    const ansi = '\x1b[31mRed\x1b[0m';
-    const html = ansiToHtml(ansi);
-    expect(html).toContain('color: #e06c75');
-    expect(html).toContain('Red');
+test('colors', () => {
+    const client = startClient('app_terminal.js');
+    client.output('\x1b[31mred\x1b[0m');
+    expect(client.$('.terminal-output span').textContent).toBe('red');
 });
 ```
 
@@ -214,6 +206,7 @@ npm install
 Includes:
 - jest (testing framework)
 - jest-environment-jsdom (DOM mocking)
+- marked, highlight.js (the versions index.html loads)
 
 ## Running Tests
 
@@ -294,7 +287,7 @@ npm run test:coverage
 
 **Specific test:**
 ```bash
-npm test -- --testNamePattern="Markdown Detection"
+npm test -- --testNamePattern="Claude detection"
 ```
 
 ## Test Fixtures
@@ -351,8 +344,8 @@ def sample_files(tmp_path):
 
 ### Frontend Fixtures
 
-**createMockDOM()** - Creates mock HTML structure
-**MockWebSocket** - Mock WebSocket for testing
+**startClient(script)** (`test/harness.js`) - Starts the client of a mode and
+returns handles to type input, send server messages and drop the connection
 
 ## Coverage Reports
 
@@ -412,24 +405,17 @@ class TestNewFeature:
 ### Frontend Test Template
 
 ```javascript
-describe('New Feature', () => {
-    beforeEach(() => {
-        createMockDOM();
-    });
+const { startClient } = require('./harness');
 
-    afterEach(() => {
-        // Cleanup
-    });
+describe('New Feature', () => {
+    let client;
+    beforeEach(() => { client = startClient('app.js'); });
+    afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
 
     test('works correctly', () => {
-        // Arrange
-        const input = 'test';
-
-        // Act
-        const result = someFunction(input);
-
-        // Assert
-        expect(result).toBe('expected');
+        client.type('hello');
+        client.output('answer');
+        expect(client.messages('claude-message')).toHaveLength(1);
     });
 });
 ```

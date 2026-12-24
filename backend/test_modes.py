@@ -70,7 +70,10 @@ class TestCreateApp:
     def test_index_loads_script_of_mode(self, mode):
         client = TestClient(create_app(mode))
 
-        assert '<script src="/client.js"></script>' in client.get("/").text
+        page = client.get("/").text
+        core = page.index('<script src="/static/core.js"></script>')
+        assert core < page.index('<script src="/client.js"></script>')
+        assert client.get("/static/core.js").status_code == 200
 
         response = client.get("/client.js")
         assert response.status_code == 200
