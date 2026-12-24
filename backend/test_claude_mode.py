@@ -95,6 +95,41 @@ class TestFileChangeHandler:
             file_browser.clear_modified("a.txt")
 
 
+class TestClaudeTimeout:
+    """Test the per-request time limit of the Claude process."""
+
+    @pytest.mark.asyncio
+    async def test_hung_process_is_stopped_after_timeout(self, tmp_path):
+        fake = tmp_path / "hung_claude.py"
+        fake.write_text("import time\ntime.sleep(60)\n")
+        session = ClaudeSession()
+        spawned = []
+
+        async def collect():
+            return [m async for m in session.send_prompt("x")]
+
+        real_popen = subprocess.Popen
+
+        def fake_popen(cmd, **kwargs):
+            spawned.append(real_popen([sys.executable, str(fake)], **kwargs))
+            return spawned[-1]
+
+        with patch.object(config, "working_dir", tmp_path), \
+                patch.object(config, "claude_timeout", 1), \
+                patch("claude_session.subprocess.Popen", side_effect=fake_popen):
+            try:
+                messages = await asyncio.wait_for(collect(), timeout=30)
+            finally:
+                for process in spawned:
+                    process.kill()
+
+        texts = [m["text"] for m in messages if m["type"] == "text"]
+        assert len(texts) == 1
+        assert "did not finish within 1 s" in texts[0]
+        assert spawned[0].poll() is not None
+        assert session.process is None
+
+
 class TestClaudeHistory:
     """Test that print-mode conversations reach the history."""
 

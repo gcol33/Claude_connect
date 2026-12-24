@@ -15,6 +15,9 @@ from config import config
 
 logger = logging.getLogger(__name__)
 
+# Seconds to wait for the rest of stderr after a timed-out process was killed
+STDERR_GRACE = 5
+
 
 class ClaudeSession:
     """Manages Claude Code sessions using print mode with streaming JSON."""
@@ -74,6 +77,8 @@ class ClaudeSession:
 
             # Read streaming JSON output line-by-line
             loop = asyncio.get_event_loop()
+            deadline = loop.time() + config.claude_timeout
+            timed_out = False
 
             # Drain stderr while stdout is being read: a child that fills the
             # stderr pipe would otherwise block and never finish its stdout
@@ -89,10 +94,23 @@ class ClaudeSession:
                 first_response = True
                 while True:
                     # Read line in executor to avoid blocking
-                    line = await loop.run_in_executor(
-                        None,
-                        self.process.stdout.readline
-                    )
+                    try:
+                        line = await asyncio.wait_for(
+                            loop.run_in_executor(None, self.process.stdout.readline),
+                            timeout=max(deadline - loop.time(), 0)
+                        )
+                    except asyncio.TimeoutError:
+                        timed_out = True
+                        logger.error(f"Claude exceeded {config.claude_timeout} s, killing it")
+                        self.process.kill()
+                        self._message_id += 1
+                        yield {
+                            "type": "text",
+                            "text": f"\n[Error: Claude did not finish within "
+                                    f"{config.claude_timeout} s and was stopped]\n",
+                            "id": self._message_id
+                        }
+                        break
 
                     if not line:
                         logger.debug("EOF reached on stdout")
@@ -155,7 +173,13 @@ class ClaudeSession:
 
             # Check for errors in stderr
             if stderr_reader is not None:
-                stderr_text = await stderr_reader
+                try:
+                    # Descendants of a killed process can keep the pipe open
+                    stderr_text = await asyncio.wait_for(
+                        stderr_reader, timeout=STDERR_GRACE if timed_out else None
+                    )
+                except asyncio.TimeoutError:
+                    stderr_text = ""
                 if stderr_text and stderr_text.strip():
                     logger.warning(f"Claude stderr: {stderr_text}")
 
