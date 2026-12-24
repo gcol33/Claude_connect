@@ -4,7 +4,7 @@ import asyncio
 import codecs
 import json
 import logging
-from typing import Set, Dict, Any
+from typing import Set, Dict, Any, Optional
 from fastapi import WebSocket, WebSocketDisconnect
 
 from terminal_session import terminal_session
@@ -30,12 +30,21 @@ KEY_SEQUENCES: Dict[str, bytes] = {
 }
 
 
+def session_status() -> Dict[str, str]:
+    """State of the terminal session."""
+    return {"terminal": "running" if terminal_session.is_alive() else "stopped"}
+
+
 class ConnectionManager:
     """Manages WebSocket connections and terminal output."""
 
     def __init__(self):
         self.active_connections: Set[WebSocket] = set()
         self._message_id = 0
+        # Serialises terminal start and stop: stopping takes time, and a start
+        # requested meanwhile has to wait for the old process to be gone
+        self._lifecycle = asyncio.Lock()
+        self._stop_task: Optional[asyncio.Task] = None
         # PTY reads cut the byte stream at arbitrary offsets, so a multi-byte
         # character can span two reads
         self._decoder = codecs.getincrementaldecoder('utf-8')(errors='replace')
@@ -47,16 +56,15 @@ class ConnectionManager:
         logger.info(f"Client connected. Total: {len(self.active_connections)}")
 
         # Start terminal if not running
-        if not terminal_session.is_alive():
-            await terminal_session.start(self.on_terminal_output)
-            logger.info("Terminal session started")
+        async with self._lifecycle:
+            if not terminal_session.is_alive():
+                await terminal_session.start(self.on_terminal_output)
+                logger.info("Terminal session started")
 
         # Send current status
         await self.send_personal(websocket, {
             "type": "status",
-            "payload": {
-                "terminal": "running" if terminal_session.is_alive() else "stopped"
-            }
+            "payload": session_status()
         })
 
     def disconnect(self, websocket: WebSocket):
@@ -66,8 +74,20 @@ class ConnectionManager:
 
         # Stop terminal if no more connections
         if not self.active_connections and terminal_session.is_alive():
-            asyncio.create_task(terminal_session.stop())
-            logger.info("No active connections - terminal stopped")
+            self._stop_task = asyncio.create_task(self._stop_if_idle())
+
+    async def _stop_if_idle(self):
+        """Stop the terminal unless a client has connected in the meantime."""
+        async with self._lifecycle:
+            if not self.active_connections and terminal_session.is_alive():
+                await terminal_session.stop()
+                logger.info("No active connections - terminal stopped")
+
+    async def restart_terminal(self):
+        """Replace the terminal process with a new one."""
+        async with self._lifecycle:
+            await terminal_session.stop()
+            await terminal_session.start(self.on_terminal_output)
 
     async def send_personal(self, websocket: WebSocket, message: Dict[str, Any]):
         """Send message to a specific client."""
@@ -175,8 +195,7 @@ async def handle_message(websocket: WebSocket, data: str):
                 "payload": {"terminal": "restarting"}
             })
 
-            await terminal_session.stop()
-            await terminal_session.start(manager.on_terminal_output)
+            await manager.restart_terminal()
 
             await manager.broadcast({
                 "type": "status",

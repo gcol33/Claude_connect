@@ -34,6 +34,29 @@ class MockWebSocket:
         self.closed = True
 
 
+class SlowStopTerminal:
+    """Terminal stand-in whose stop takes time, like the SIGTERM grace period."""
+
+    def __init__(self):
+        self.alive = False
+        self.starts = 0
+        self.stops = 0
+        self.stopping = asyncio.Event()
+
+    def is_alive(self):
+        return self.alive
+
+    async def start(self, output_callback):
+        self.starts += 1
+        self.alive = True
+
+    async def stop(self):
+        self.stops += 1
+        self.stopping.set()
+        await asyncio.sleep(0.2)
+        self.alive = False
+
+
 class TestConnectionManager:
     """Test suite for ConnectionManager."""
 
@@ -112,6 +135,41 @@ class TestConnectionManager:
 
             # Should stop terminal
             mock_terminal.stop.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_reconnect_while_terminal_is_stopping(self, manager):
+        """A client that connects during the stop gets a new terminal."""
+        terminal = SlowStopTerminal()
+        first, second = MockWebSocket(), MockWebSocket()
+
+        with patch('websocket_handler_terminal.terminal_session', terminal):
+            await manager.connect(first)
+            manager.disconnect(first)
+            await terminal.stopping.wait()
+
+            await manager.connect(second)
+
+            assert terminal.is_alive()
+            assert (terminal.starts, terminal.stops) == (2, 1)
+            assert second.sent_messages[-1] == {
+                "type": "status",
+                "payload": {"terminal": "running"},
+            }
+
+    @pytest.mark.asyncio
+    async def test_reconnect_before_stop_keeps_terminal(self, manager):
+        """A client that connects before the stop begins keeps the terminal."""
+        terminal = SlowStopTerminal()
+        first, second = MockWebSocket(), MockWebSocket()
+
+        with patch('websocket_handler_terminal.terminal_session', terminal):
+            await manager.connect(first)
+            manager.disconnect(first)
+            await manager.connect(second)
+            await asyncio.sleep(0.5)
+
+            assert terminal.is_alive()
+            assert (terminal.starts, terminal.stops) == (1, 0)
 
     @pytest.mark.asyncio
     async def test_send_personal(self, manager, mock_websocket):
@@ -347,15 +405,15 @@ class TestHandleMessage:
 
             message = json.dumps({"type": "restart"})
 
-            with patch('websocket_handler_terminal.manager') as mock_manager:
-                mock_manager.broadcast = AsyncMock()
-                mock_manager.on_terminal_output = Mock()
+            manager = ConnectionManager()
+            manager.broadcast = AsyncMock()
 
+            with patch('websocket_handler_terminal.manager', manager):
                 await handle_message(mock_websocket, message)
 
                 # Should stop and start terminal
                 mock_terminal.stop.assert_called_once()
-                mock_terminal.start.assert_called_once()
+                mock_terminal.start.assert_called_once_with(manager.on_terminal_output)
 
     @pytest.mark.asyncio
     async def test_handle_get_files_message(self, mock_websocket):
